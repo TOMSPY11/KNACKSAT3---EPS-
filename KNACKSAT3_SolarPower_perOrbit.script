@@ -1,0 +1,273 @@
+%==========================================================================
+%  KNACKSAT-3 (1U CubeSat) - Solar-panel power generation per orbit
+%  Inputs from KNACKSAT-3 Datasheet Rev. B (INSTED/KMUTNB, Oct 2026)
+%  Tool: NASA GMAT (R2020a or later). Uses only core GMAT resources:
+%        SolarPowerSystem (DualCone shadow), Propagator, ReportFile, XYPlot.
+%
+%  OUTPUT FILES (GMAT "output" folder)
+%    KS3_PowerPerOrbit.csv   one row per orbit (ascending node to node):
+%                            beta angle, eclipse time, energy per orbit (Wh),
+%                            orbit-average power (W), array and after-MPPT
+%    KS3_PowerOneOrbit.csv   10-s time series of the first ~2 orbits
+%    KS3_PowerSummary.csv    min / mean / max energy per orbit for the run
+%
+%--------------------------------------------------------------------------
+%  DATASHEET -> GMAT INPUT DERIVATION
+%--------------------------------------------------------------------------
+%  [DS] = from the datasheet, [A] = assumption (not given in datasheet)
+%
+%  Solar array
+%   [DS] 1U body, 100.01 x 100.02 x 113.53 mm (Table 4-1)
+%   [DS] 6 solar-array inputs SP1-SP6 to MPPT, one body panel per face
+%        (Table 6-1, 10-2; panels +X -X +Y -Y +Z -Z in Table 11-3)
+%   [DS] Fig. 1-1 / 5-1: 2 cells per panel; the camera/service face
+%        (lens, RBF, service connector) carries no cells
+%        -> 5 active faces x 2 cells = 10 cells
+%   [DS] MPPT input voltage typ 4.6 V -> 2 cells in series per panel
+%        (2 x Vmp 2.27 V at 48 C = 4.53 V)
+%   [DS] TVAC panel temperature max 47-49 C (Table 11-3) -> T_op = 48 C
+%   [A]  Cell: 30%-class triple-junction GaAs, 40 x 80 mm, 30.18 cm2,
+%        eta = 29.3 % (AM0, 28 C), dPmp/dT = -0.232 %/C
+%        (AZUR 3G30C-Advanced class)
+%   [A]  No ADCS listed in datasheet -> spacecraft tumbling.
+%        Mean projected cell area of a tumbling body = active area / 4
+%        -> 10 cells / 4 = 2.5 cells facing the Sun on average
+%
+%   Pcell(1361 W/m2, 28 C) = 0.293 x 1361 x 30.18e-4      = 1.2035 W
+%   f_temp(48 C)           = 1 - 0.00232 x (48 - 28)       = 0.954
+%   P0 (tumbling, 1 AU)    = 2.5 x 1.2035 x 0.954          = 2.869 W
+%                                                         = 0.002869 kW
+%   Other attitude cases (change InitialMaxPower AND P0_W):
+%     one cell face normal to Sun (2 cells)   P0 = 2.296 W  (0.002296 kW)
+%     corner to Sun (2 x sqrt(3) cells)       P0 = 3.976 W  (0.003976 kW)
+%
+%  MPPT / charger
+%   [A]  Buck-boost MPPT efficiency 90 % (datasheet gives 90 % min for the
+%        EPS boost converters; MPPT efficiency itself is not given)
+%
+%  GMAT SolarPowerSystem model used here
+%   TotalPowerAvailable = InitialMaxPower / r_AU^2 x PercentSun(DualCone)
+%   (SolarCoeff1 = 1, SolarCoeff2..5 = 0, AnnualDecayRate = 0)
+%
+%  Orbit
+%   [DS] Target orbit "LEO, parameters TBD"; P-POD / J-SSOD compatible;
+%        vibration qualified to JAXA JX-ESPC-101133-E
+%   [A]  Case A (active): ISS / J-SSOD release, 420 km circular, 51.64 deg
+%   [A]  Case B (commented below): SSO 550 km, LTDN 10:30
+%==========================================================================
+
+
+%----------------------------------------
+%---------- Solar power system
+%----------------------------------------
+Create SolarPowerSystem KS3_SolarArray;
+GMAT KS3_SolarArray.InitialMaxPower = 0.002869;   % kW at 1 AU (tumbling, BOL, 48 C)
+GMAT KS3_SolarArray.AnnualDecayRate = 0;          % percent/yr (set e.g. 2.75 for EOL trend)
+GMAT KS3_SolarArray.Margin = 0;                   % percent
+GMAT KS3_SolarArray.BusCoeff1 = 0;
+GMAT KS3_SolarArray.BusCoeff2 = 0;
+GMAT KS3_SolarArray.BusCoeff3 = 0;
+GMAT KS3_SolarArray.ShadowModel = 'DualCone';     % umbra + penumbra
+GMAT KS3_SolarArray.ShadowBodies = {'Earth'};
+GMAT KS3_SolarArray.SolarCoeff1 = 1;              % plain 1/r^2 scaling
+GMAT KS3_SolarArray.SolarCoeff2 = 0;
+GMAT KS3_SolarArray.SolarCoeff3 = 0;
+GMAT KS3_SolarArray.SolarCoeff4 = 0;
+GMAT KS3_SolarArray.SolarCoeff5 = 0;
+
+%----------------------------------------
+%---------- Spacecraft
+%----------------------------------------
+Create Spacecraft KNACKSAT3;
+GMAT KNACKSAT3.DateFormat = UTCGregorian;
+GMAT KNACKSAT3.Epoch = '01 Jan 2027 00:00:00.000';
+GMAT KNACKSAT3.CoordinateSystem = EarthMJ2000Eq;
+GMAT KNACKSAT3.DisplayStateType = Keplerian;
+
+% --- Case A: ISS / J-SSOD deployment orbit (active) ---
+GMAT KNACKSAT3.SMA = 6798.1363;     % km  (420 km altitude)
+GMAT KNACKSAT3.ECC = 0.0001;
+GMAT KNACKSAT3.INC = 51.64;         % deg
+GMAT KNACKSAT3.RAAN = 0;            % deg (ISS RAAN at launch unknown)
+GMAT KNACKSAT3.AOP = 0;
+GMAT KNACKSAT3.TA = 0;
+
+% --- Case B: SSO 550 km, LTDN 10:30 (uncomment these, comment Case A) ---
+%GMAT KNACKSAT3.SMA = 6928.1363;    % km  (550 km altitude)
+%GMAT KNACKSAT3.ECC = 0.0001;
+%GMAT KNACKSAT3.INC = 97.59;        % deg, sun-synchronous for 550 km
+%GMAT KNACKSAT3.RAAN = 78.73;       % deg, LTAN 22:30 at 01 Jan 2027 00:00 UTC
+%GMAT KNACKSAT3.AOP = 0;
+%GMAT KNACKSAT3.TA = 0;
+
+GMAT KNACKSAT3.DryMass = 0.89;      % kg  [DS] Table 4-1
+GMAT KNACKSAT3.Cd = 2.2;
+GMAT KNACKSAT3.Cr = 1.8;
+GMAT KNACKSAT3.DragArea = 0.0164;   % m2, mean tumbling area of 1U body (total / 4)
+GMAT KNACKSAT3.SRPArea = 0.0164;    % m2
+GMAT KNACKSAT3.PowerSystem = KS3_SolarArray;
+
+%----------------------------------------
+%---------- Force model and propagator
+%----------------------------------------
+Create ForceModel KS3_FM;
+GMAT KS3_FM.CentralBody = Earth;
+GMAT KS3_FM.PrimaryBodies = {Earth};
+GMAT KS3_FM.PointMasses = {Sun, Luna};
+GMAT KS3_FM.Drag = None;            % off: power geometry study, no decay
+GMAT KS3_FM.SRP = Off;              % negligible for orbit geometry
+GMAT KS3_FM.ErrorControl = RSSStep;
+GMAT KS3_FM.GravityField.Earth.Degree = 8;
+GMAT KS3_FM.GravityField.Earth.Order = 8;
+GMAT KS3_FM.GravityField.Earth.PotentialFile = 'JGM3.cof';
+
+Create Propagator KS3_Prop;
+GMAT KS3_Prop.FM = KS3_FM;
+GMAT KS3_Prop.Type = RungeKutta89;
+GMAT KS3_Prop.InitialStepSize = 10;
+GMAT KS3_Prop.Accuracy = 1e-11;
+GMAT KS3_Prop.MinStep = 0.001;
+GMAT KS3_Prop.MaxStep = 60;
+
+%----------------------------------------
+%---------- Run settings and variables
+%----------------------------------------
+Create Variable simDays dt effMPPT P0_W AU_km;
+GMAT simDays = 60;          % days to simulate (ISS beta cycle ~60 d; 365 for a full year)
+GMAT dt = 10;               % s, integration / sampling step for the energy sum
+GMAT effMPPT = 0.90;        % MPPT efficiency [A]
+GMAT P0_W = 2.869;          % W, MUST equal InitialMaxPower x 1000
+GMAT AU_km = 149597870.691;
+
+Create Variable t0 tNow tEnd started nOrb;
+Create Variable zPrev zNow Pprev Pnow rAU sunFrac;
+Create Variable Eorb Ebat tOrb tEcl tOrbMin tEclMin tSunMin Pavg Pavgbat beta0;
+Create Variable Emin Emax Esum Emean Ebatmean nRep;
+
+%----------------------------------------
+%---------- Output
+%----------------------------------------
+Create ReportFile OrbitReport;
+GMAT OrbitReport.Filename = 'KS3_PowerPerOrbit.csv';
+GMAT OrbitReport.Precision = 8;
+GMAT OrbitReport.WriteHeaders = true;
+GMAT OrbitReport.LeftJustify = On;
+GMAT OrbitReport.ZeroFill = Off;
+GMAT OrbitReport.FixedWidth = false;      % CSV output (opens directly in Excel)
+GMAT OrbitReport.Delimiter = ',';
+GMAT OrbitReport.ColumnWidth = 24;
+GMAT OrbitReport.WriteReport = true;
+
+Create ReportFile OneOrbitReport;
+GMAT OneOrbitReport.Filename = 'KS3_PowerOneOrbit.csv';
+GMAT OneOrbitReport.Precision = 8;
+GMAT OneOrbitReport.WriteHeaders = true;
+GMAT OneOrbitReport.LeftJustify = On;
+GMAT OneOrbitReport.ZeroFill = Off;
+GMAT OneOrbitReport.FixedWidth = false;      % CSV output (opens directly in Excel)
+GMAT OneOrbitReport.Delimiter = ',';
+GMAT OneOrbitReport.ColumnWidth = 24;
+GMAT OneOrbitReport.WriteReport = true;
+
+Create ReportFile SummaryReport;
+GMAT SummaryReport.Filename = 'KS3_PowerSummary.csv';
+GMAT SummaryReport.Precision = 8;
+GMAT SummaryReport.WriteHeaders = true;
+GMAT SummaryReport.LeftJustify = On;
+GMAT SummaryReport.ZeroFill = Off;
+GMAT SummaryReport.FixedWidth = false;      % CSV output (opens directly in Excel)
+GMAT SummaryReport.Delimiter = ',';
+GMAT SummaryReport.ColumnWidth = 24;
+GMAT SummaryReport.WriteReport = true;
+
+Create XYPlot PowerPlot;
+GMAT PowerPlot.XVariable = KNACKSAT3.ElapsedDays;
+GMAT PowerPlot.YVariables = {KNACKSAT3.KS3_SolarArray.TotalPowerAvailable};
+GMAT PowerPlot.ShowGrid = true;
+GMAT PowerPlot.ShowPlot = true;     % set false to speed up long runs
+
+Create XYPlot BetaPlot;
+GMAT BetaPlot.XVariable = KNACKSAT3.ElapsedDays;
+GMAT BetaPlot.YVariables = {KNACKSAT3.Earth.BetaAngle};
+GMAT BetaPlot.ShowGrid = true;
+GMAT BetaPlot.ShowPlot = true;
+
+%==========================================================================
+%---------- Mission sequence
+%==========================================================================
+BeginMissionSequence;
+
+t0      = KNACKSAT3.A1ModJulian;
+tEnd    = simDays*86400;
+tNow    = 0;
+started = 0;
+nOrb    = 0;
+nRep    = 0;
+Eorb    = 0;
+tOrb    = 0;
+tEcl    = 0;
+Emin    = 1e9;
+Emax    = 0;
+Esum    = 0;
+zPrev   = KNACKSAT3.EarthMJ2000Eq.Z;
+Pprev   = KNACKSAT3.KS3_SolarArray.TotalPowerAvailable*1000;
+beta0   = KNACKSAT3.Earth.BetaAngle;
+
+While tNow < tEnd
+
+   Propagate KS3_Prop(KNACKSAT3) {KNACKSAT3.ElapsedSecs = dt};
+
+   tNow    = (KNACKSAT3.A1ModJulian - t0)*86400;
+   Pnow    = KNACKSAT3.KS3_SolarArray.TotalPowerAvailable*1000;   % W, array output
+   zNow    = KNACKSAT3.EarthMJ2000Eq.Z;
+   rAU     = KNACKSAT3.Sun.RMAG/AU_km;
+   sunFrac = Pnow*rAU*rAU/P0_W;                                    % 1 = full Sun, 0 = umbra
+
+   % trapezoidal energy sum over this step
+   Eorb = Eorb + 0.5*(Pprev + Pnow)*dt/3600;                      % Wh
+   tOrb = tOrb + dt;
+   tEcl = tEcl + (1 - sunFrac)*dt;
+
+   % 10-s time series for the first ~2 orbits
+   If nOrb < 2
+      Report OneOrbitReport tNow KNACKSAT3.UTCGregorian Pnow sunFrac KNACKSAT3.Earth.BetaAngle;
+   EndIf
+
+   % ascending-node crossing = end of one orbit
+   If zPrev < 0
+      If zNow >= 0
+         nOrb = nOrb + 1;
+         If started == 1
+            nRep    = nRep + 1;
+            tOrbMin = tOrb/60;
+            tEclMin = tEcl/60;
+            tSunMin = tOrbMin - tEclMin;
+            Ebat    = Eorb*effMPPT;
+            Pavg    = Eorb/(tOrb/3600);
+            Pavgbat = Pavg*effMPPT;
+            Esum    = Esum + Eorb;
+            If Eorb < Emin
+               Emin = Eorb;
+            EndIf
+            If Eorb > Emax
+               Emax = Eorb;
+            EndIf
+            Report OrbitReport nRep KNACKSAT3.UTCGregorian beta0 tOrbMin tEclMin tSunMin Eorb Ebat Pavg Pavgbat;
+         EndIf
+         % first crossing only starts the count (discard partial first orbit)
+         started = 1;
+         Eorb    = 0;
+         tOrb    = 0;
+         tEcl    = 0;
+         beta0   = KNACKSAT3.Earth.BetaAngle;
+      EndIf
+   EndIf
+
+   zPrev = zNow;
+   Pprev = Pnow;
+
+EndWhile
+
+Emean    = Esum/nRep;
+Ebatmean = Emean*effMPPT;
+Report SummaryReport nRep Emin Emean Emax Ebatmean;
